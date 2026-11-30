@@ -1,11 +1,16 @@
 """Shared helpers for the clinical benchmark scripts: Swiss-Prot, SNV -> protein mapping, a3m and AFDB checks."""
+import bisect
 import gzip
 import re
+import urllib.request
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 
 MAX_LEN = 2700  # longest protein with a single full-length AlphaFold DB model
+HG19_TO_HG38_CHAIN_URL = "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/liftOver/hg19ToHg38.over.chain.gz"
+_COMP = str.maketrans("ACGTacgt", "TGCAtgca")
 AA3 = {"ALA": "A", "ARG": "R", "ASN": "N", "ASP": "D", "CYS": "C", "GLN": "Q", "GLU": "E", "GLY": "G", "HIS": "H",
        "ILE": "I", "LEU": "L", "LYS": "K", "MET": "M", "PHE": "F", "PRO": "P", "SER": "S", "THR": "T", "TRP": "W",
        "TYR": "Y", "VAL": "V"}
@@ -80,4 +85,104 @@ def afdb_models(u, wt, afdb):
         if len(ref) != len(seq) or sum(a != b for a, b in zip(ref, seq)) > 0.01 * len(seq):
             return []                                              # model of another sequence version
         out.append((p, start, start + len(seq) - 1, round(float(np.mean([b for _, b in ca])), 2)))
+    return out
+
+
+def liftover_hg19_to_hg38(variant_ids, chain_path):
+    """Lift 1-based GRCh37 SNV ids (chrom-pos-ref-alt) to GRCh38 using UCSC hg19ToHg38.over.chain.gz.
+
+    Downloads the official UCSC chain file to `chain_path` if missing. Strand flips complement ref/alt.
+    Returns a list of GRCh38 variant_id strings (or None if unmapped / ambiguously mapped).
+    """
+    chain_path = Path(chain_path)
+    if not chain_path.exists():
+        chain_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = chain_path.with_suffix(chain_path.suffix + ".part")
+        urllib.request.urlretrieve(HG19_TO_HG38_CHAIN_URL, tmp)
+        tmp.rename(chain_path)
+
+    # Parse chain blocks only for chromosomes present in our queries
+    parsed = []
+    need_chroms = set()
+    for v in variant_ids:
+        parts = str(v).split("-") if v is not None else []
+        if len(parts) == 4:
+            c, p, ref, alt = parts[0].removeprefix("chr"), int(parts[1]), parts[2].upper(), parts[3].upper()
+            tc = "chrM" if c in ("MT", "M") else f"chr{c}"
+            need_chroms.add(tc)
+            parsed.append((tc, p - 1, ref, alt))  # 0-based target coordinate
+        else:
+            parsed.append(None)
+
+    # tName -> list of (tStart, tEnd, score, qName, qSize, qStrand, qStart)
+    chains = {c: [] for c in need_chroms}
+    with gzip.open(chain_path, "rt") as fh:
+        cur = None
+        for line in fh:
+            if not line.strip() or line.startswith("#"):
+                continue
+            if line.startswith("chain "):
+                f = line.split()
+                t_name = f[2]
+                if t_name in chains:
+                    # score, tName, tSize, tStrand, tStart, tEnd, qName, qSize, qStrand, qStart, qEnd, id
+                    cur = [int(f[1]), t_name, int(f[5]), f[7], int(f[8]), f[9], int(f[10])]
+                else:
+                    cur = None
+            elif cur is not None:
+                nums = line.split()
+                size = int(nums[0])
+                score, t_name, t_pos, q_name, q_size, q_strand, q_pos = cur
+                chains[t_name].append((t_pos, t_pos + size, score, q_name, q_size, q_strand, q_pos))
+                if len(nums) == 3:
+                    cur[2] = t_pos + size + int(nums[1])
+                    cur[6] = q_pos + size + int(nums[2])
+                else:
+                    cur = None
+
+    # Sort intervals per chromosome and precompute prefix max end for fast lookup
+    index = {}
+    for c, ivs in chains.items():
+        ivs.sort(key=lambda x: x[0])
+        starts = [x[0] for x in ivs]
+        max_ends = []
+        m = 0
+        for x in ivs:
+            if x[1] > m:
+                m = x[1]
+            max_ends.append(m)
+        index[c] = (ivs, starts, max_ends)
+
+    out = []
+    for item in parsed:
+        if item is None:
+            out.append(None)
+            continue
+        tc, pos0, ref, alt = item
+        ivs, starts, max_ends = index[tc]
+        hi = bisect.bisect_right(starts, pos0) - 1
+        hits = []
+        i = hi
+        while i >= 0 and max_ends[i] > pos0:
+            t_start, t_end, score, q_name, q_size, q_strand, q_pos = ivs[i]
+            if t_start <= pos0 < t_end:
+                off = pos0 - t_start
+                if q_strand == "+":
+                    q0, r38, a38 = q_pos + off, ref, alt
+                else:
+                    q0 = q_size - 1 - (q_pos + off)
+                    r38, a38 = ref.translate(_COMP), alt.translate(_COMP)
+                hits.append((score, q_name, q0, r38, a38))
+            i -= 1
+        if not hits:
+            out.append(None)
+            continue
+        best_score = max(h[0] for h in hits)
+        best = [h for h in hits if h[0] == best_score]
+        if len(best) != 1:
+            out.append(None)
+            continue
+        _, q_name, q0, r38, a38 = best[0]
+        c38 = "MT" if q_name == "chrM" else q_name.removeprefix("chr")
+        out.append(f"{c38}-{q0 + 1}-{r38}-{a38}")
     return out

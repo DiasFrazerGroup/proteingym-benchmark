@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 
-from common import MAX_LEN, read_sprot, snv_to_protein
+from common import MAX_LEN, liftover_hg19_to_hg38, read_sprot, snv_to_protein
 
 N_GENES, MIN_GNOMAD, RARE = 300, 20, 1e-3
 SUFFIX = {"clinvar": "CLINVAR_2026", "denovo": "DENOVO_2025", "gnomad": "GNOMAD_2024", "genebass": "GENEBASS_2022"}
@@ -76,6 +76,7 @@ def clinvar(a, sp):
     snv = snv.assign(v=vid(snv)).groupby(["gene", "hgvs_p"]).v.agg(lambda s: ";".join(sorted(set(s))))
     d = d.merge(snv.rename("variant_id").reset_index(), on=["gene", "hgvs_p"], how="left", validate="1:1")
     d = place(d.rename(columns={"hgvs_p": "hgvsp"}), a.snv_index / "am_hg38.parquet", sp)
+    d = d[d.uniprot_id.map(lambda u: len(sp[u]["sequence"])) <= MAX_LEN]
     return d, ["label", "variant_id", "hgvsp", "clnsig", "max_stars", "n_records"]
 
 
@@ -87,14 +88,9 @@ def denovo(a, sp):
         pd.read_csv(b / "dnm_aptest_extra_scores.tsv", sep="\t", dtype=s), on=k, how="left", validate="m:1")
     d["variant_id"] = vid(d)                                               # the source coordinates are GRCh37
     d = draw(place(d, a.snv_index / "am_hg19.parquet", sp), sp, 1)
-    # GRCh38 SNV of the same protein change, where unique
-    g38 = pl.scan_parquet(a.snv_index / "am_hg38.parquet").filter(
-        pl.col("uniprot_id").is_in(sorted(set(d.uniprot_id)))).collect().to_pandas()
-    g38 = g38.assign(variant_id=vid(g38), mutant=g38.protein_variant).drop_duplicates(
-        ["uniprot_id", "mutant", "ref", "alt"], keep=False)
-    d = d.rename(columns={"variant_id": "variant_id_grch37"}).merge(
-        g38[["uniprot_id", "mutant", "ref", "alt", "variant_id"]], on=["uniprot_id", "mutant", "ref", "alt"],
-        how="left")
+    # Canonical GRCh37 -> GRCh38 liftover via UCSC hg19ToHg38.over.chain.gz
+    d = d.rename(columns={"variant_id": "variant_id_grch37"})
+    d["variant_id"] = liftover_hg19_to_hg38(d["variant_id_grch37"], a.out / "hg19ToHg38.over.chain.gz")
     return d, ["dnm_case", "variant_id", "variant_id_grch37", "n_sdd", "n_control"]
 
 

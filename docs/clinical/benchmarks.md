@@ -1,13 +1,13 @@
 # Clinical benchmarks
 
-Status: 2026-11-25. All 858 archives are built and pass `check.py`.
+Status: 2026-11-30. All 830 archives are built and pass `check.py`.
 
 Four clinical variant-effect benchmarks in the PG2 format. Each is a set of `.splits.pgdata` archives laid out like
 the DMS archives, with benchmark data only: no model scores.
 
 | Benchmark | Question | Archives | Variants | Target | Headline metric |
 |---|---|---|---|---|---|
-| [`clinvar`](../../datasets/clinical/clinvar/) | pathogenic vs benign (ClinVar, ≥ 2 stars) | 158 genes | 14,237 | `label` | AUROC, all variants |
+| [`clinvar`](../../datasets/clinical/clinvar/) | pathogenic vs benign (ClinVar, ≥ 2 stars) | 130 genes | 10,687 | `label` | AUROC, all variants |
 | [`denovo`](../../datasets/clinical/denovo/) | de novo variants in severe developmental disorder cases vs controls (popEVE paper, `ap_test_set`) | 300 random genes | 802 | `dnm_case` | AUROC, all variants |
 | [`gnomad`](../../datasets/clinical/gnomad/) | rarity in the population (gnomAD v4.1 rare missense) | 300 random genes | 130,198 | `log10_af` | Spearman ρ, all variants (lower = better) |
 | [`genebass`](../../datasets/clinical/genebass/) | effect on blood biomarkers (Genebass, VESM Fig. 6b setting) | 100 gene–phenotype pairs, 63 proteins | 5,995 | `beta` | mean −log10 P of Pearson r per pair |
@@ -35,13 +35,13 @@ Every variant is placed on a Swiss-Prot (2026_03) canonical protein the same way
   its SNVs map to.
 - Variants that don't land on that protein are dropped: 0.9% (ClinVar), 2.7% (de novo) and 3.8% (gnomAD) of the
   source variants, before the draw.
-- The de novo source coordinates are GRCh37 and go through the AlphaMissense hg19 table.
+- The de novo source coordinates are GRCh37, placed via the AlphaMissense hg19 table and lifted to GRCh38 with the
+  UCSC `hg19ToHg38.over.chain.gz` chain file.
 - Genebass first uses the VESM paper's own mapping, so the paper's variants are all kept (94 pairs, 5,252 rows,
   flagged `in_vesm_paper`); its other variants are placed by SNV.
 
-Protein length: `denovo`, `gnomad` and `genebass` only have proteins up to 2,700 aa, which have one full-length
-AlphaFold DB model. ClinVar keeps all its genes; 28 of its proteins are longer and come with the AlphaFold DB
-fragments.
+Protein length: all four benchmarks are capped at proteins up to 2,700 aa, each having one full-length AlphaFold DB
+model.
 
 ## Archives
 
